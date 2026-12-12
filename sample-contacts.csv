@@ -1,0 +1,28 @@
+First Name,Middle Name,Last Name,Nickname,File As,Organization Name,Labels,Address 1 - Label,Address 1 - Formatted,Address 1 - Street,Address 1 - City,Address 1 - PO Box,Address 1 - Region,Address 1 - Postal Code,Address 1 - Country,Address 1 - Extended Address,Custom Field 1 - Label,Custom Field 1 - Value
+Jane,,Example,,,,Holiday Cards ::: * myContacts,Home,"100 Main St
+Ann Arbor, MI 48104
+US",100 Main St,Ann Arbor,,MI,48104,US,,,
+Sam,,Sample,,,,Holiday Cards ::: * myContacts,Home,"22 Oak Ave
+Columbus, OH 43215
+US",22 Oak Ave,Columbus,,OH,43215,US,,Card Name,Sam and Pat Sample and Family
+Lee,,Unitnumber,,,,Holiday Cards ::: * myContacts,Home,"500 Lake Shore Dr
+Apt 12B, Chicago, IL 60611-1234
+US",500 Lake Shore Dr,Chicago,,IL,60611-1234,US,,,
+Ana,,Splitlines,,,,Holiday Cards ::: * myContacts,Home,"9 Elm Ct
+Brooklyn
+NY
+11201
+US",9 Elm Ct,Brooklyn,,NY,11201,US,,,
+Marie,,Abroad,,,,Holiday Cards ::: * myContacts,Home,"12 Rue de la Paix
+75002 Paris
+FR",12 Rue de la Paix,Paris,,,75002,FR,,,
+Chris,,Canuck,,,,Holiday Cards ::: * myContacts,Home,"45 Maple Rd
+Toronto, ON M5V 2T6
+CA",45 Maple Rd,Toronto,,ON,M5V 2T6,CA,,,
+Buddy,,,,,,Holiday Cards ::: * myContacts,Home,"7 Pine St
+Austin TX 78701
+US",7 Pine St,Austin,,TX,78701,US,,,
+No,,Address,,,,Holiday Cards ::: * myContacts,,,,,,,,,,,
+Alex,,Workfriend,,,,Coworkers ::: * myContacts,Work,"1 Market Plaza
+San Francisco, CA 94105
+US",1 Market Plaza,San Francisco,,CA,94105,US,,,

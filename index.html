@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Address Label Maker</title>
+<style id="page-size">@page { size: 4in 2in; margin: 0; }</style>
+<style>
+  :root { --ink: #1b1b1b; --muted: #666; --line: #ddd; --accent: #b3261e; --bg: #f4f4f2; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+  .ui { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .drop { display: block; border: 2px dashed #bbb; border-radius: 10px; background: #fff; padding: 28px; text-align: center; cursor: pointer; }
+  .drop.over { border-color: var(--accent); background: #fff6f5; }
+  .drop input { display: none; }
+  .drop strong { display: block; font-size: 17px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; margin: 20px 0; }
+  .controls label { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); }
+  .controls input, .controls select { font: inherit; font-size: 15px; padding: 6px 8px; border: 1px solid #ccc; border-radius: 6px; background: #fff; min-width: 0; }
+  .controls input[type=number] { width: 80px; }
+  .btns { display: flex; gap: 10px; flex-wrap: wrap; margin: 0 0 16px; }
+  button { font: inherit; font-weight: 600; padding: 10px 18px; border-radius: 8px; border: 1px solid #999; background: #fff; cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .45; cursor: default; }
+  .summary { font-size: 17px; margin: 0 0 8px; }
+  .qa { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 6px 16px; margin: 0 0 24px; }
+  .qa:empty { display: none; }
+  .qa details { border-bottom: 1px solid var(--line); padding: 8px 0; }
+  .qa details:last-child { border-bottom: 0; }
+  .qa summary { cursor: pointer; font-weight: 600; }
+  .qa .n { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 6px; border-radius: 10px; background: #eee; text-align: center; font-size: 13px; }
+  .qa .warn .n { background: #fde2e0; color: var(--accent); }
+  .qa ul { margin: 6px 0 4px; padding-left: 22px; }
+  .hint { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  #sheet { padding: 0 16px 40px; }
+  .label { width: 4in; height: 2in; padding: 0.15in 0.2in; margin: 0 auto 14px; background: #fff;
+           box-shadow: 0 1px 3px rgba(0,0,0,.2); display: flex; align-items: center; justify-content: center;
+           text-align: center; overflow: hidden; break-after: page; page-break-after: always; }
+  .label:last-child { break-after: auto; page-break-after: auto; }
+  .addr { white-space: nowrap; line-height: 1.2; outline: none; }
+  .addr:focus { background: #fffbe6; }
+  @media print {
+    body { background: #fff; }
+    .ui { display: none; }
+    #sheet { padding: 0; }
+    .label { margin: 0; box-shadow: none; }
+    .addr:focus { background: none; }
+  }
+</style>
+</head>
+<body>
+<div class="ui">
+  <h1>Address label maker</h1>
+  <p class="sub">Turn a Google Contacts CSV export into printable labels, one address per label. Your file is read in this browser only; nothing is uploaded.</p>
+
+  <label class="drop" id="drop">
+    <input type="file" id="file" accept=".csv,text/csv">
+    <strong id="dropText">Drop your contacts CSV here, or click to choose it</strong>
+    <span class="hint">From contacts.google.com: select a label, then Export → Google CSV.</span>
+  </label>
+
+  <div class="controls">
+    <label>Contact group
+      <select id="group"><option value="">All contacts in file</option></select></label>
+    <label>Label width (in) <input type="number" id="w" value="4" step="0.25" min="1"></label>
+    <label>Label height (in) <input type="number" id="h" value="2" step="0.25" min="0.5"></label>
+    <label>Text size (pt) <input type="number" id="size" value="15" step="0.5" min="6"></label>
+    <label>Font
+      <select id="font">
+        <option value="Georgia, 'Times New Roman', serif">Georgia (serif)</option>
+        <option value="'Times New Roman', Times, serif">Times</option>
+        <option value="Arial, Helvetica, sans-serif">Arial (sans)</option>
+        <option value="Verdana, Geneva, sans-serif">Verdana</option>
+      </select></label>
+    <label>Sort
+      <select id="sort">
+        <option value="file">As in file</option>
+        <option value="name">By printed name</option>
+        <option value="zip">By ZIP / postal code</option>
+      </select></label>
+  </div>
+
+  <div class="btns">
+    <button class="primary" id="print" disabled>Print labels</button>
+    <button id="download" disabled>Download HTML file</button>
+  </div>
+  <p class="hint">Print from Chrome: pick the label printer, paper size to match the label, margins None, scale 100%. Click any label below to fix a typo before printing; edits are kept in the print and the download, but not in your contacts.</p>
+
+  <p class="summary" id="summary"></p>
+  <div class="qa" id="qa"></div>
+</div>
+
+<div id="sheet"></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+let rows = [];      // parsed CSV records (objects keyed by header)
+let labels = [];    // { name, lines, fixes:[], warns:[], pt }
+
+// ---------- CSV ----------
+function parseCSV(text) {
+  text = text.replace(/^﻿/, '');
+  const out = []; let row = [], f = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
+      else f += c;
+    } else if (c === '"') q = true;
+    else if (c === ',') { row.push(f); f = ''; }
+    else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(f); out.push(row); row = []; f = '';
+    } else f += c;
+  }
+  if (f !== '' || row.length) { row.push(f); out.push(row); }
+  const head = out.shift() || [];
+  return out.filter(r => r.some(v => v.trim())).map(r => Object.fromEntries(head.map((h, i) => [h.trim(), (r[i] || '').trim()])));
+}
+
+// ---------- name ----------
+function printedName(r) {
+  for (let i = 1; i <= 10; i++) {
+    const lab = r[`Custom Field ${i} - Label`];
+    if (lab === undefined) break;
+    if (lab.trim().toLowerCase() === 'card name' && r[`Custom Field ${i} - Value`]) return r[`Custom Field ${i} - Value`].trim();
+  }
+  const n = [r['First Name'], r['Last Name']].filter(Boolean).join(' ').trim();
+  return n || r['Nickname'] || r['File As'] || r['Organization Name'] || '';
+}
+
+// ---------- address ----------
+const HOME = ['US', 'USA', 'UNITED STATES', 'UNITED STATES OF AMERICA'];
+const US_STATES = new Set('AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY PR GU VI AS MP AA AE AP'.split(' '));
+const CA_PROV = new Set('AB BC MB NB NL NS NT NU ON PE QC SK YT'.split(' '));
+const regionName = (() => { try { const d = new Intl.DisplayNames(['en'], { type: 'region' }); return c => { try { return d.of(c); } catch { return null; } }; } catch { return () => null; } })();
+const UNIT = /^((?:#|apt\b|apt\.|apt#|unit\b|ste\b|ste\.|suite\b|rm\b|room\b|bldg\b|fl\b|floor\b|lot\b|spc\b|space\b)[^,]*),\s*(.+)$/i;
+const ZIP = /^\d{5}(-\d{4})?$/;
+const CA_POST = /^[A-Z]\d[A-Z] ?\d[A-Z]\d$/i;
+
+function rawAddress(r) {
+  for (const n of [1, 2]) {
+    const f = r[`Address ${n} - Formatted`];
+    if (f) return f;
+    const parts = ['Street', 'Extended Address', 'PO Box'].map(k => r[`Address ${n} - ${k}`]).filter(Boolean);
+    const city = r[`Address ${n} - City`], reg = r[`Address ${n} - Region`], pc = r[`Address ${n} - Postal Code`], co = r[`Address ${n} - Country`];
+    if (parts.length && (city || pc)) return [...parts, [city ? city + ',' : '', reg, pc].filter(Boolean).join(' '), co].filter(Boolean).join('\n');
+  }
+  return '';
+}
+
+function cleanAddress(raw) {
+  const fixes = [], warns = [];
+  let L = raw.split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim().replace(/,$/, '').trim()).filter(Boolean);
+  if (!L.length) return { lines: [], fixes, warns };
+
+  // country line
+  let country = null;
+  const last = L[L.length - 1];
+  if (HOME.includes(last.toUpperCase())) L.pop();
+  // Google puts the country on its own last line, often as a 2-letter code (CA = Canada, IL = Israel)
+  else if (/^[A-Z]{2}$/.test(last) && regionName(last)) { country = regionName(last).toUpperCase(); L.pop(); }
+  else if (L.length >= 3 && !/\d/.test(last) && /^[\p{L} .'-]{4,}$/u.test(last)) { country = last.toUpperCase(); L.pop(); }
+
+  // city / state / ZIP split across lines (US)
+  if (!country) {
+    const n = L.length;
+    if (n >= 3 && !/\d/.test(L[n - 3]) && US_STATES.has(L[n - 2].toUpperCase()) && ZIP.test(L[n - 1])) {
+      L.splice(n - 3, 3, `${L[n - 3]}, ${L[n - 2].toUpperCase()} ${L[n - 1]}`); fixes.push('joined city, state and ZIP onto one line');
+    } else if (n >= 3 && !/\d/.test(L[n - 2]) && /^[A-Za-z]{2} \d{5}(-\d{4})?$/.test(L[n - 1]) && US_STATES.has(L[n - 1].slice(0, 2).toUpperCase())) {
+      L.splice(n - 2, 2, `${L[n - 2]}, ${L[n - 1].slice(0, 2).toUpperCase()}${L[n - 1].slice(2)}`); fixes.push('joined city and state onto one line');
+    } else if (n >= 2 && CA_POST.test(L[n - 1]) && /,? ?[A-Z]{2}$/.test(L[n - 2]) && CA_PROV.has(L[n - 2].slice(-2))) {
+      L.splice(n - 2, 2, `${L[n - 2]} ${L[n - 1].toUpperCase()}`); country = 'CANADA'; fixes.push('joined Canadian postal code and added CANADA');
+    }
+  }
+
+  // unit / apt sitting on the city line → end of street line
+  if (L.length >= 2) {
+    const m = L[L.length - 1].match(UNIT);
+    if (m && /\d{5}|[A-Z]\d[A-Z]/i.test(m[2])) {
+      let u = m[1].trim().replace(/^apt[#.]?\s*/i, 'Apt ').replace(/^#\s*(\w+)/, (_, x) => '#' + x.toUpperCase());
+      L[L.length - 2] += ' ' + u; L[L.length - 1] = m[2]; fixes.push('moved unit number to the street line');
+    }
+  }
+
+  // lowercase state code ("Livonia, mi 48150")
+  L = L.map(s => s.replace(/, ([a-z]{2}) (\d{5})/, (all, st, z) => US_STATES.has(st.toUpperCase()) ? `, ${st.toUpperCase()} ${z}` : all));
+
+  if (country) L.push(country);
+
+  // QA on US addresses
+  if (!country) {
+    const cs = L[L.length - 1];
+    const m = cs.match(/^(.+?)(,?)\s+([A-Za-z]{2}|[A-Za-z]+(?: [A-Za-z]+)?)\s+(\d{5}(?:-\d{4})?)$/);
+    if (L.length < 2) warns.push('only one address line (street and city may be run together)');
+    else if (!m) warns.push(`last line isn't "City, ST ZIP": "${cs}"`);
+    else {
+      if (!m[2]) warns.push(`no comma before the state: "${cs}"`);
+      if (m[3].length === 2 && !US_STATES.has(m[3].toUpperCase())) warns.push(`unknown state "${m[3]}"`);
+    }
+    if (L.length >= 2 && /\b[A-Z]{2} \d{5}/.test(L.slice(0, -1).join(' '))) warns.push('a street line also contains a state and ZIP');
+  }
+  return { lines: L, fixes, warns };
+}
+
+// ---------- build ----------
+function groupsOf(r) { return (r['Labels'] || r['Group Membership'] || '').split(' ::: ').map(s => s.trim()).filter(g => g && !g.startsWith('*')); }
+
+function build() {
+  const g = $('group').value;
+  const src = rows.filter(r => !g || groupsOf(r).includes(g));
+  const skipped = [];
+  labels = [];
+  for (const r of src) {
+    const name = printedName(r);
+    const raw = rawAddress(r);
+    if (!raw) { skipped.push(name || '(no name)'); continue; }
+    const a = cleanAddress(raw);
+    if (!name) a.warns.push('no name');
+    else if (!/\s/.test(name) || /[!?@]/.test(name)) a.warns.push('name looks like a nickname');
+    labels.push({ name, lines: a.lines, fixes: a.fixes, warns: a.warns });
+  }
+  const s = $('sort').value;
+  const zip = l => (l.lines.join(' ').match(/\b\d{5}\b/) || ['99999'])[0];
+  if (s === 'name') labels.sort((a, b) => a.name.localeCompare(b.name));
+  if (s === 'zip') labels.sort((a, b) => zip(a).localeCompare(zip(b)));
+
+  // duplicates: same house number + first street word + ZIP5
+  const key = l => (l.lines[0] || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').slice(0, 2).join(' ') + '|' + zip(l);
+  const byKey = {};
+  labels.forEach(l => (byKey[key(l)] ||= []).push(l.name));
+  const dups = Object.values(byKey).filter(v => v.length > 1).map(v => v.join(' / '));
+
+  render();
+  renderQA(src.length, skipped, dups);
+}
+
+function render() {
+  const w = +$('w').value || 4, h = +$('h').value || 2;
+  $('page-size').textContent = `@page { size: ${w}in ${h}in; margin: 0; }`;
+  const sheet = $('sheet'); sheet.textContent = '';
+  for (const l of labels) {
+    const box = document.createElement('div'); box.className = 'label';
+    box.style.width = w + 'in'; box.style.height = h + 'in'; box.style.fontFamily = $('font').value;
+    const addr = document.createElement('div'); addr.className = 'addr'; addr.contentEditable = 'true'; addr.spellcheck = false;
+    [l.name, ...l.lines].forEach((t, i) => { if (i) addr.appendChild(document.createElement('br')); addr.appendChild(document.createTextNode(t)); });
+    box.appendChild(addr); sheet.appendChild(box);
+    l.el = addr;
+  }
+  fit();
+  $('print').disabled = $('download').disabled = !labels.length;
+}
+
+// shrink a label's text only if its longest line or total height won't fit
+function fit() {
+  const max = +$('size').value || 15;
+  for (const l of labels) {
+    const a = l.el, box = a.parentElement;
+    let pt = max; a.style.fontSize = pt + 'pt';
+    const room = () => a.scrollWidth <= box.clientWidth - parseFloat(getComputedStyle(box).paddingLeft) * 2 + 0.5 && a.scrollHeight <= box.clientHeight - parseFloat(getComputedStyle(box).paddingTop) * 2 + 0.5;
+    while (!room() && pt > 6) { pt -= 0.5; a.style.fontSize = pt + 'pt'; }
+    l.pt = pt;
+  }
+}
+
+function renderQA(total, skipped, dups) {
+  const shrunk = labels.filter(l => l.pt < (+$('size').value || 15)).map(l => `${l.name} (${l.pt} pt)`);
+  const warns = labels.flatMap(l => l.warns.map(w => `${l.name}: ${w}`));
+  const fixes = labels.filter(l => l.fixes.length).map(l => `${l.name}: ${l.fixes.join('; ')}`);
+  $('summary').textContent = `${labels.length} labels from ${total} contacts` + (skipped.length ? `, ${skipped.length} skipped (no address)` : '') + '.';
+  const sections = [
+    ['No address, left out', skipped, true],
+    ['Check before printing', warns, true],
+    ['Same street address on more than one label', dups, true],
+    ['Text made smaller to fit', shrunk, false],
+    ['Fixed automatically', fixes, false],
+  ].filter(s => s[1].length);
+  const qa = $('qa'); qa.textContent = '';
+  for (const [title, items, warn] of sections) {
+    const d = document.createElement('details'); if (warn) d.className = 'warn';
+    const s = document.createElement('summary');
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = items.length;
+    s.append(n, title); d.appendChild(s);
+    const ul = document.createElement('ul');
+    items.forEach(t => { const li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+    d.appendChild(ul); qa.appendChild(d);
+  }
+}
+
+// standalone file: same labels, no app around them
+function download() {
+  const w = +$('w').value || 4, h = +$('h').value || 2;
+  const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const body = labels.map(l => {
+    const lines = l.el.innerText.split('\n').map(s => s.trim()).filter(Boolean).map(esc).join('<br>');
+    return `<div class="label"><div style="font-size:${l.el.style.fontSize}">${lines}</div></div>`;
+  }).join('\n');
+  const html = `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Address labels</title>
+<style>
+@page { size: ${w}in ${h}in; margin: 0; }
+body { margin: 0; font-family: ${$('font').value}; }
+.label { width: ${w}in; height: ${h}in; padding: 0.15in 0.2in; box-sizing: border-box; display: flex; align-items: center; justify-content: center; text-align: center; overflow: hidden; break-after: page; page-break-after: always; }
+.label:last-child { break-after: auto; page-break-after: auto; }
+.label div { white-space: nowrap; line-height: 1.2; }
+</style></head>
+<body>
+${body}
+</body></html>
+`;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  a.download = 'Address Labels.html';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+function load(file) {
+  if (!file) return;
+  file.text().then(t => {
+    rows = parseCSV(t);
+    $('dropText').textContent = `${file.name}: ${rows.length} contacts`;
+    const groups = [...new Set(rows.flatMap(groupsOf))].sort();
+    const sel = $('group'); sel.length = 1;
+    groups.forEach(g => sel.add(new Option(g, g)));
+    build();
+  });
+}
+
+$('file').addEventListener('change', e => load(e.target.files[0]));
+const drop = $('drop');
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => load(e.dataTransfer.files[0]));
+['group', 'sort'].forEach(id => $(id).addEventListener('change', () => rows.length && build()));
+['w', 'h', 'font', 'size'].forEach(id => $(id).addEventListener('change', () => rows.length && build()));
+$('print').addEventListener('click', () => window.print());
+$('download').addEventListener('click', download);
+}
+</script>
+</body>
+</html>
