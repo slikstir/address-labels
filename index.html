@@ -53,16 +53,23 @@
 <body>
 <div class="ui">
   <h1>Address label maker</h1>
-  <p class="sub">Turn a Google Contacts CSV export into printable labels, one address per label. Your file is read in this browser only; nothing is uploaded.</p>
+  <p class="sub">Turn a Google Contacts export, or any spreadsheet of addresses, into printable labels, one address per label. Your file is read in this browser only; nothing is uploaded.</p>
 
   <label class="drop" id="drop">
-    <input type="file" id="file" accept=".csv,text/csv">
-    <strong id="dropText">Drop your contacts CSV here, or click to choose it</strong>
-    <span class="hint">From contacts.google.com: select a label, then Export → Google CSV.</span>
+    <input type="file" id="file" accept=".csv,.xlsx,.xls,.ods,text/csv">
+    <strong id="dropText">Drop a contacts export or spreadsheet here, or click to choose it</strong>
+    <span class="hint">Google Contacts: select a label, then Export → Google CSV. Spreadsheet: CSV or Excel with a name column and an address column (or one column with the whole label), headers in the first row.</span>
   </label>
 
+  <div class="controls" id="cols" hidden>
+    <label>Name column
+      <select id="nameCol"></select></label>
+    <label>Address column
+      <select id="addrCol"></select></label>
+  </div>
+
   <div class="controls">
-    <label>Contact group
+    <label id="groupWrap">Contact group
       <select id="group"><option value="">All contacts in file</option></select></label>
     <label>Label width (in) <input type="number" id="w" value="4" step="0.25" min="1"></label>
     <label>Label height (in) <input type="number" id="h" value="2" step="0.25" min="0.5"></label>
@@ -97,7 +104,8 @@
 <script>
 {
 const $ = id => document.getElementById(id);
-let rows = [];      // parsed CSV records (objects keyed by header)
+let rows = [];      // parsed records (objects keyed by header)
+let mode = 'contacts';  // 'contacts' = Google Contacts export, 'sheet' = name + formatted address columns
 let labels = [];    // { name, lines, fixes:[], warns:[], pt }
 
 // ---------- CSV ----------
@@ -117,8 +125,35 @@ function parseCSV(text) {
     } else f += c;
   }
   if (f !== '' || row.length) { row.push(f); out.push(row); }
-  const head = out.shift() || [];
-  return out.filter(r => r.some(v => v.trim())).map(r => Object.fromEntries(head.map((h, i) => [h.trim(), (r[i] || '').trim()])));
+  return toRecords(out);
+}
+
+// array of rows (first row = headers) → objects keyed by header
+function toRecords(out) {
+  const head = (out.shift() || []).map((h, i) => String(h ?? '').trim() || `Column ${i + 1}`);
+  return out.map(r => r.map(v => String(v ?? '').trim()))
+    .filter(r => r.some(Boolean))
+    .map(r => Object.fromEntries(head.map((h, i) => [h, r[i] || ''])));
+}
+
+// Excel / ODS: load SheetJS only when one of these is dropped
+function loadXLSX() {
+  if (window.XLSX) return Promise.resolve();
+  return new Promise((res, rej) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+    s.onload = res; s.onerror = () => rej(new Error('Could not load the Excel reader. Save the sheet as CSV and try again.'));
+    document.head.appendChild(s);
+  });
+}
+async function readFile(file) {
+  if (/\.(xlsx|xls|ods)$/i.test(file.name)) {
+    await loadXLSX();
+    const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' });
+    const ws = wb.Sheets[wb.SheetNames[0]];
+    return toRecords(XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false, blankrows: false }));
+  }
+  return parseCSV(await file.text());
 }
 
 // ---------- name ----------
@@ -138,7 +173,21 @@ const US_STATES = new Set('AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY
 const CA_PROV = new Set('AB BC MB NB NL NS NT NU ON PE QC SK YT'.split(' '));
 const regionName = (() => { try { const d = new Intl.DisplayNames(['en'], { type: 'region' }); return c => { try { return d.of(c); } catch { return null; } }; } catch { return () => null; } })();
 const UNIT = /^((?:#|apt\b|apt\.|apt#|unit\b|ste\b|ste\.|suite\b|rm\b|room\b|bldg\b|fl\b|floor\b|lot\b|spc\b|space\b)[^,]*),\s*(.+)$/i;
+const UNIT_ONLY = /^(?:#\s*\w+|(?:apt|unit|ste|suite|rm|room|bldg|fl|floor|lot|spc)\.?\s*#?\s*\w+)$/i;
 const ZIP = /^\d{5}(-\d{4})?$/;
+const STATE_NAMES = { ALABAMA:'AL', ALASKA:'AK', ARIZONA:'AZ', ARKANSAS:'AR', CALIFORNIA:'CA', COLORADO:'CO', CONNECTICUT:'CT', DELAWARE:'DE', 'DISTRICT OF COLUMBIA':'DC', FLORIDA:'FL', GEORGIA:'GA', HAWAII:'HI', IDAHO:'ID', ILLINOIS:'IL', INDIANA:'IN', IOWA:'IA', KANSAS:'KS', KENTUCKY:'KY', LOUISIANA:'LA', MAINE:'ME', MARYLAND:'MD', MASSACHUSETTS:'MA', MICHIGAN:'MI', MINNESOTA:'MN', MISSISSIPPI:'MS', MISSOURI:'MO', MONTANA:'MT', NEBRASKA:'NE', NEVADA:'NV', 'NEW HAMPSHIRE':'NH', 'NEW JERSEY':'NJ', 'NEW MEXICO':'NM', 'NEW YORK':'NY', 'NORTH CAROLINA':'NC', 'NORTH DAKOTA':'ND', OHIO:'OH', OKLAHOMA:'OK', OREGON:'OR', PENNSYLVANIA:'PA', 'RHODE ISLAND':'RI', 'SOUTH CAROLINA':'SC', 'SOUTH DAKOTA':'SD', TENNESSEE:'TN', TEXAS:'TX', UTAH:'UT', VERMONT:'VT', VIRGINIA:'VA', WASHINGTON:'WA', 'WEST VIRGINIA':'WV', WISCONSIN:'WI', WYOMING:'WY', 'PUERTO RICO':'PR' };
+const stateCode = s => { const u = s.toUpperCase(); return US_STATES.has(u) ? u : STATE_NAMES[u] || null; };
+// "Whitmore lake mi 48189." / "Chicago IL, 60610" / "Brooklyn, New York, 11216" → "City, ST ZIP"
+function tidyCSZ(s) {
+  const m = s.match(/^(.*?)[\s,]*\b(\d{5}(?:-\d{4})?)\.?$/);
+  if (!m) return s;
+  const pre = m[1].replace(/[\s,.]+$/, '');
+  for (const re of [/^(.*?)[\s,]+([A-Za-z]+ [A-Za-z]+(?: [A-Za-z]+)?)\.?$/, /^(.*?)[\s,]+([A-Za-z]+)\.?$/]) {
+    const mm = pre.match(re), code = mm && stateCode(mm[2]);
+    if (code && mm[1]) return `${mm[1].replace(/[\s,.]+$/, '')}, ${code} ${m[2]}`;
+  }
+  return s;
+}
 const CA_POST = /^[A-Z]\d[A-Z] ?\d[A-Z]\d$/i;
 
 function rawAddress(r) {
@@ -186,8 +235,18 @@ function cleanAddress(raw) {
     }
   }
 
-  // lowercase state code ("Livonia, mi 48150")
-  L = L.map(s => s.replace(/, ([a-z]{2}) (\d{5})/, (all, st, z) => US_STATES.has(st.toUpperCase()) ? `, ${st.toUpperCase()} ${z}` : all));
+  // unit on a line of its own ("#604", "Apt C4") → end of the street line above it
+  for (let i = L.length - 2; i >= 1; i--) {
+    if (UNIT_ONLY.test(L[i]) && /^\d/.test(L[i - 1])) {
+      L[i - 1] += ' ' + L[i].replace(/^#\s*/, '#'); L.splice(i, 1); fixes.push('joined unit line onto the street line');
+    }
+  }
+
+  // tidy "City ST ZIP": comma before the state, 2-letter state, no stray punctuation
+  if (!country && L.length >= 2) {
+    const t = tidyCSZ(L[L.length - 1]);
+    if (t !== L[L.length - 1]) { fixes.push(`tidied "${L[L.length - 1]}" to "${t}"`); L[L.length - 1] = t; }
+  }
 
   if (country) L.push(country);
 
@@ -215,9 +274,16 @@ function build() {
   const skipped = [];
   labels = [];
   for (const r of src) {
-    const name = printedName(r);
-    const raw = rawAddress(r);
-    if (!raw) { skipped.push(name || '(no name)'); continue; }
+    let name, raw;
+    if (mode === 'contacts') { name = printedName(r); raw = rawAddress(r); }
+    else {
+      raw = r[$('addrCol').value] || '';
+      name = $('nameCol').value ? (r[$('nameCol').value] || '') : '';
+      // no name column: the first line of the address cell is the name
+      if (!$('nameCol').value) { const parts = raw.split(/\r?\n/); name = parts.shift().trim(); raw = parts.join('\n'); }
+      name = name.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join('\n');
+    }
+    if (!raw.trim()) { skipped.push(name.replace(/\n/g, ' ') || '(no name)'); continue; }
     const a = cleanAddress(raw);
     if (!name) a.warns.push('no name');
     else if (!/\s/.test(name) || /[!?@]/.test(name)) a.warns.push('name looks like a nickname');
@@ -231,7 +297,7 @@ function build() {
   // duplicates: same house number + first street word + ZIP5
   const key = l => (l.lines[0] || '').toLowerCase().replace(/[^a-z0-9 ]/g, '').split(' ').slice(0, 2).join(' ') + '|' + zip(l);
   const byKey = {};
-  labels.forEach(l => (byKey[key(l)] ||= []).push(l.name));
+  labels.forEach(l => (byKey[key(l)] ||= []).push(l.name.split('\n')[0]));
   const dups = Object.values(byKey).filter(v => v.length > 1).map(v => v.join(' / '));
 
   render();
@@ -246,7 +312,7 @@ function render() {
     const box = document.createElement('div'); box.className = 'label';
     box.style.width = w + 'in'; box.style.height = h + 'in'; box.style.fontFamily = $('font').value;
     const addr = document.createElement('div'); addr.className = 'addr'; addr.contentEditable = 'true'; addr.spellcheck = false;
-    [l.name, ...l.lines].forEach((t, i) => { if (i) addr.appendChild(document.createElement('br')); addr.appendChild(document.createTextNode(t)); });
+    [...l.name.split('\n'), ...l.lines].forEach((t, i) => { if (i) addr.appendChild(document.createElement('br')); addr.appendChild(document.createTextNode(t)); });
     box.appendChild(addr); sheet.appendChild(box);
     l.el = addr;
   }
@@ -267,10 +333,10 @@ function fit() {
 }
 
 function renderQA(total, skipped, dups) {
-  const shrunk = labels.filter(l => l.pt < (+$('size').value || 15)).map(l => `${l.name} (${l.pt} pt)`);
-  const warns = labels.flatMap(l => l.warns.map(w => `${l.name}: ${w}`));
-  const fixes = labels.filter(l => l.fixes.length).map(l => `${l.name}: ${l.fixes.join('; ')}`);
-  $('summary').textContent = `${labels.length} labels from ${total} contacts` + (skipped.length ? `, ${skipped.length} skipped (no address)` : '') + '.';
+  const shrunk = labels.filter(l => l.pt < (+$('size').value || 15)).map(l => `${l.name.split('\n')[0]} (${l.pt} pt)`);
+  const warns = labels.flatMap(l => l.warns.map(w => `${l.name.split('\n')[0]}: ${w}`));
+  const fixes = labels.filter(l => l.fixes.length).map(l => `${l.name.split('\n')[0]}: ${l.fixes.join('; ')}`);
+  $('summary').textContent = `${labels.length} labels from ${total} ${mode === "contacts" ? "contacts" : "rows"}` + (skipped.length ? `, ${skipped.length} skipped (no address)` : '') + '.';
   const sections = [
     ['No address, left out', skipped, true],
     ['Check before printing', warns, true],
@@ -320,14 +386,37 @@ ${body}
 
 function load(file) {
   if (!file) return;
-  file.text().then(t => {
-    rows = parseCSV(t);
-    $('dropText').textContent = `${file.name}: ${rows.length} contacts`;
-    const groups = [...new Set(rows.flatMap(groupsOf))].sort();
-    const sel = $('group'); sel.length = 1;
-    groups.forEach(g => sel.add(new Option(g, g)));
+  readFile(file).then(recs => {
+    rows = recs;
+    const heads = rows.length ? Object.keys(rows[0]) : [];
+    mode = heads.includes('First Name') && heads.some(h => /^Address 1 - /.test(h)) ? 'contacts' : 'sheet';
+    $('dropText').textContent = `${file.name}: ${rows.length} ${mode === 'contacts' ? 'contacts' : 'rows'}`;
+    $('cols').hidden = mode === 'contacts';
+    $('groupWrap').hidden = mode === 'sheet';
+    if (mode === 'contacts') {
+      const groups = [...new Set(rows.flatMap(groupsOf))].sort();
+      const sel = $('group'); sel.length = 1;
+      groups.forEach(g => sel.add(new Option(g, g)));
+    } else pickColumns(heads);
     build();
-  });
+  }).catch(e => { $('dropText').textContent = e.message; });
+}
+
+// guess which columns hold the name and the address; the user can change them
+function pickColumns(heads) {
+  const find = re => heads.find(h => re.test(h));
+  const full = find(/combined|full|label|mailing/i);
+  let addr = find(/address/i), name = find(/name|recipient|addressee|^to$/i);
+  if (!addr) addr = full || heads.find(h => rows.some(r => /\d{5}/.test(r[h]))) || heads[1] || heads[0];
+  if (!name || name === addr) name = '';
+  const fill = (sel, val, none) => {
+    sel.length = 0;
+    if (none) sel.add(new Option(none, ''));
+    heads.forEach(h => sel.add(new Option(h, h)));
+    sel.value = val;
+  };
+  fill($('nameCol'), name, '(none: first line of the address is the name)');
+  fill($('addrCol'), addr);
 }
 
 $('file').addEventListener('change', e => load(e.target.files[0]));
@@ -335,7 +424,7 @@ const drop = $('drop');
 ['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => load(e.dataTransfer.files[0]));
-['group', 'sort'].forEach(id => $(id).addEventListener('change', () => rows.length && build()));
+['group', 'sort', 'nameCol', 'addrCol'].forEach(id => $(id).addEventListener('change', () => rows.length && build()));
 ['w', 'h', 'font', 'size'].forEach(id => $(id).addEventListener('change', () => rows.length && build()));
 $('print').addEventListener('click', () => window.print());
 $('download').addEventListener('click', download);
